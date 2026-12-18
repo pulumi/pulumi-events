@@ -27,6 +27,14 @@ meetup_jwt_signing_key = config.get_secret("meetupJwtSigningKey") or ""
 meetup_jwt_key_id = config.get("meetupJwtKeyId") or ""
 meetup_member_id = config.get("meetupMemberId") or ""
 luma_default_tint_color = config.get("lumaDefaultTintColor") or ""
+# Custom domain, delegated from the pulumi.com zone (same pattern as brand.pulumi.com).
+# Both keys live in the `marketing/pulumi-events` ESC environment under `pulumiConfig`.
+# Step 1: set `domainName`; the stack creates the hosted zone and exports its name servers
+# for the NS delegation. Step 2: once `dig ns <domainName>` returns them, set
+# `configureCert: true` to issue the certificate, attach the domain to CloudFront, and switch
+# the server's base URL. Turning it on before delegation makes certificate validation hang.
+domain_name = config.get("domainName")
+configure_cert = bool(domain_name) and (config.get_bool("configureCert") or False)
 
 # ---------------------------------------------------------------------------
 # VPC
@@ -589,6 +597,45 @@ listener = aws.lb.Listener(
 )
 
 # ---------------------------------------------------------------------------
+# Custom domain: hosted zone (always, once domainName is set) and certificate
+# ---------------------------------------------------------------------------
+zone = (
+    aws.route53.Zone(
+        "domain-zone",
+        name=domain_name,
+        comment="pulumi-events MCP server, delegated from pulumi.com",
+    )
+    if domain_name
+    else None
+)
+
+certificate_validation = None
+if configure_cert and zone is not None:
+    # CloudFront only accepts ACM certificates from us-east-1.
+    us_east_1 = aws.Provider("us-east-1", region="us-east-1")
+    certificate = aws.acm.Certificate(
+        "domain-cert",
+        domain_name=domain_name,
+        validation_method="DNS",
+        opts=pulumi.ResourceOptions(provider=us_east_1),
+    )
+    validation_option = certificate.domain_validation_options[0]
+    validation_record = aws.route53.Record(
+        "domain-cert-validation",
+        zone_id=zone.zone_id,
+        name=validation_option.resource_record_name,
+        type=validation_option.resource_record_type,
+        records=[validation_option.resource_record_value],
+        ttl=300,
+    )
+    certificate_validation = aws.acm.CertificateValidation(
+        "domain-cert",
+        certificate_arn=certificate.arn,
+        validation_record_fqdns=[validation_record.fqdn],
+        opts=pulumi.ResourceOptions(provider=us_east_1),
+    )
+
+# ---------------------------------------------------------------------------
 # CloudFront Distribution
 # ---------------------------------------------------------------------------
 cloudfront_distribution = aws.cloudfront.Distribution(
@@ -632,17 +679,47 @@ cloudfront_distribution = aws.cloudfront.Distribution(
                 restriction_type="none",
             ),
         ),
-        viewer_certificate=aws.cloudfront.DistributionViewerCertificateArgs(
-            cloudfront_default_certificate=True,
+        aliases=[domain_name] if certificate_validation is not None else None,
+        is_ipv6_enabled=True,
+        viewer_certificate=(
+            aws.cloudfront.DistributionViewerCertificateArgs(
+                acm_certificate_arn=certificate_validation.certificate_arn,
+                ssl_support_method="sni-only",
+                minimum_protocol_version="TLSv1.2_2021",
+            )
+            if certificate_validation is not None
+            else aws.cloudfront.DistributionViewerCertificateArgs(
+                cloudfront_default_certificate=True,
+            )
         ),
     ),
 )
 
+if certificate_validation is not None and zone is not None:
+    for record_type in ("A", "AAAA"):
+        aws.route53.Record(
+            f"domain-alias-{record_type.lower()}",
+            zone_id=zone.zone_id,
+            name=domain_name,
+            type=record_type,
+            aliases=[
+                aws.route53.RecordAliasArgs(
+                    name=cloudfront_distribution.domain_name,
+                    zone_id=cloudfront_distribution.hosted_zone_id,
+                    evaluate_target_health=False,
+                ),
+            ],
+        )
+
 # ---------------------------------------------------------------------------
 # ECS Task Definition
 # ---------------------------------------------------------------------------
-cloudfront_domain = cloudfront_distribution.domain_name.apply(
-    lambda d: f"https://{d}"
+# The server builds its OAuth redirect URIs from this, so it switches to the custom domain
+# only once the certificate is live. Register the new redirect URIs before turning it on.
+cloudfront_domain = (
+    pulumi.Output.from_input(f"https://{domain_name}")
+    if certificate_validation is not None
+    else cloudfront_distribution.domain_name.apply(lambda d: f"https://{d}")
 )
 
 task_definition = aws.ecs.TaskDefinition(
@@ -794,4 +871,8 @@ service = aws.ecs.Service(
 pulumi.export("cloudfront_url", cloudfront_distribution.domain_name.apply(lambda d: f"https://{d}"))
 pulumi.export("mcp_endpoint", cloudfront_distribution.domain_name.apply(lambda d: f"https://{d}/mcp"))
 pulumi.export("alb_dns", alb.dns_name)
+if zone is not None:
+    # Paste these into the pulumi/home issue for the NS delegation in the pulumi.com zone.
+    pulumi.export("domain_name_servers", zone.name_servers)
+    pulumi.export("public_url", f"https://{domain_name}" if configure_cert else cloudfront_domain)
 pulumi.export("ecr_repo_url", repo.repository_url)
