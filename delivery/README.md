@@ -29,6 +29,9 @@ No Docker daemon is needed on the runner. `deploy/__main__.py` builds the contai
    the arm64 ECS-optimized Amazon Linux 2023 image (`/aws/service/ecs/optimized-ami/amazon-linux-2023/arm64/recommended/image_id`);
    without it Image Builder picks an x86_64 AMI and the launch fails with an architecture mismatch. The AMI ID
    is part of the version hash, so a new AMI release produces a new recipe version.
+   The component and recipe set an explicit `name`, which makes the AWS provider delete before replacing. Both set
+   `delete_before_replace=False`, so the new version is created first and the image pipeline moves to it before
+   the old one is deleted; otherwise AWS refuses the delete with `ResourceDependencyException`.
 4. An `aws.imagebuilder.Image` resource carries a `source-hash` tag with `replace_on_changes`. Any change to the
    source hash replaces it, starts a build, and `pulumi up` waits for the build before the ECS task definition
    is updated. An `IMAGE_SOURCE_HASH` env var in the task definition forces a new revision and rollout.
