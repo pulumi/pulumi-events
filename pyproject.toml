@@ -60,6 +60,11 @@ runtime-evaluated-decorators = [
     "FBT001",  # MCP clients always pass tool arguments by name, never positionally
     "FBT002",  # MCP clients always pass tool arguments by name, never positionally
 ]
+"delivery/smoke.py" = [
+    "INP001",  # standalone script run by the Delivery smoke job, not a package
+    "T201",    # prints are the job's log output
+    "S310",    # urlopen only ever gets ENDPOINT, which main() requires to be https
+]
 "tests/*" = [
     "S101",    # use of assert is expected in pytest
     "ANN201",  # public test functions don't need return annotations
