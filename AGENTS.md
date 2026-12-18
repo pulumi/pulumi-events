@@ -164,7 +164,7 @@ Then import in `server.py` at the bottom with the other tool imports.
 - **Middleware** — error handling → retry → response caching in `server.py`
 - **Luma require_approval lives on ticket types** — no event-level field (create/update strip it); tools set it via `set_require_approval()` on all ticket types. The event-level flag and `spots_remaining` in GET are derived and refresh asynchronously — see README "Invite-Only Events" for all per-field quirks (write-only fields, visible-hosts-only, question `id` required)
 - **Deploys run through Pulumi Delivery** — merging to `main` runs `delivery/` (verify, then `pulumi up` on `pulumi-events-infra/dev`); the image is built by EC2 Image Builder on an arm64 build AMI pinned in `deploy/__main__.py`. See `delivery/README.md` for permissions and how to read run logs via the API
-- **Custom domain `events-mcp.pulumi.com`** — zone and cert are driven by `domainName` / `configureCert` in the `marketing/pulumi-events` ESC environment (`pulumiConfig`), not stack config. Steps in `delivery/README.md` "Custom domain"
+- **Custom domain `events-mcp.pulumi.com`** — live; clients connect to `https://events-mcp.pulumi.com/mcp`. Zone and cert are driven by `domainName` / `configureCert` in the `marketing/pulumi-events` ESC environment (`pulumiConfig`), not stack config. Steps in `delivery/README.md` "Custom domain"
 - **`luma_get_event` is never response-cached** — create/update/host tools fetch the event back to verify mutations; a cached read would return pre-mutation state
 
 ## Checklist
