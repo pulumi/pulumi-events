@@ -226,6 +226,15 @@ ENTRYPOINT ["pulumi-events"]
 """
 
 
+# Without an explicit image, Image Builder launches the build instance from an x86_64
+# ECS-optimized AMI, which cannot boot the arm64 (Graviton) instance type below. Pin the
+# arm64 ECS-optimized Amazon Linux 2023 AMI (Docker preinstalled), resolved from AWS's
+# public SSM parameter. It is part of the recipe version, so a new AMI gets a new version.
+BUILD_AMI_ID = aws.ssm.get_parameter(
+    name="/aws/service/ecs/optimized-ami/amazon-linux-2023/arm64/recommended/image_id",
+).value
+
+
 def _recipe_version() -> str:
     """Derive the Image Builder semantic version from the build definition.
 
@@ -237,7 +246,9 @@ def _recipe_version() -> str:
     override = config.get("imageRecipeVersion")
     if override:
         return override
-    definition = "\n".join([COMPONENT_TEMPLATE, dockerfile_template, PARENT_IMAGE, SOURCE_KEY])
+    definition = "\n".join(
+        [COMPONENT_TEMPLATE, dockerfile_template, PARENT_IMAGE, SOURCE_KEY, BUILD_AMI_ID]
+    )
     # 7 hex digits stay below Image Builder's per-part limit of 2^30 - 1.
     return f"1.0.{int(hashlib.sha256(definition.encode()).hexdigest()[:7], 16)}"
 
@@ -261,6 +272,9 @@ container_recipe = aws.imagebuilder.ContainerRecipe(
     container_type="DOCKER",
     parent_image=PARENT_IMAGE,
     platform_override="Linux",
+    instance_configuration=aws.imagebuilder.ContainerRecipeInstanceConfigurationArgs(
+        image=BUILD_AMI_ID,
+    ),
     components=[
         aws.imagebuilder.ContainerRecipeComponentArgs(component_arn=build_component.arn),
     ],
