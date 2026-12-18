@@ -100,14 +100,17 @@ of `pulumi-awsx` (used for the VPC), so `uv lock` cannot drop them.
 
 The domain follows the `brand.pulumi.com` pattern: our stack owns a Route 53 zone for the subdomain, and the
 `pulumi.com` zone in the `production` account delegates to it. Both config keys live in the `marketing/pulumi-events`
-ESC environment under `pulumiConfig`, not in `deploy/Pulumi.dev.yaml`:
+ESC environment under `pulumiConfig`, not in `deploy/Pulumi.dev.yaml`. All three steps are done: delegation
+went in with pulumi/home#5288 (the `pulumi.com` records now live in `pulumi/home` `infrastructure/public-dns`), and
+`configureCert` is on, so the server is served at `https://events-mcp.pulumi.com`.
 
 1. `pulumi-events-infra:domainName: events-mcp.pulumi.com` creates the hosted zone and exports `domain_name_servers`.
    Nothing user-facing changes; the server keeps its `cloudfront.net` base URL.
-2. File a `pulumi/home` issue asking for an `NS` record set for the domain in the `pulumi.com` zone, with the four
-   name servers from `pulumi stack output domain_name_servers`.
-3. Once `dig ns events-mcp.pulumi.com` returns them, add the `https://events-mcp.pulumi.com` redirect URIs to the
-   Google OAuth client, then set `pulumi-events-infra:configureCert: true`. That issues the ACM certificate in
+2. Add an `NS` record set for the domain to `infrastructure/public-dns/zones/pulumi.com.ts` in `pulumi/home`, with
+   the four name servers from `pulumi stack output domain_name_servers` (see pulumi/home#5288). The stack is deployed
+   by someone with production access; ask in #questions.
+3. Once `dig ns events-mcp.pulumi.com` returns them, add `https://events-mcp.pulumi.com/auth/callback` to the
+   Google OAuth client's redirect URIs, then set `pulumi-events-infra:configureCert: true`. That issues the ACM certificate in
    `us-east-1`, adds the CloudFront alias and A/AAAA records, and switches `PULUMI_EVENTS_BASE_URL` to the domain.
    Turning it on before delegation makes certificate validation hang and the deploy fail.
 
