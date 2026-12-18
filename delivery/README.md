@@ -96,6 +96,25 @@ The app stack previously built its image with `pulumi-docker-build`; the first D
 `image` resource from state. `pulumi-docker-build` and `pulumi-docker` stay in `deploy/uv.lock` only as dependencies
 of `pulumi-awsx` (used for the VPC), so `uv lock` cannot drop them.
 
+## Custom domain (events-mcp.pulumi.com)
+
+The domain follows the `brand.pulumi.com` pattern: our stack owns a Route 53 zone for the subdomain, and the
+`pulumi.com` zone in the `production` account delegates to it. Both config keys live in the `marketing/pulumi-events`
+ESC environment under `pulumiConfig`, not in `deploy/Pulumi.dev.yaml`:
+
+1. `pulumi-events-infra:domainName: events-mcp.pulumi.com` creates the hosted zone and exports `domain_name_servers`.
+   Nothing user-facing changes; the server keeps its `cloudfront.net` base URL.
+2. File a `pulumi/home` issue asking for an `NS` record set for the domain in the `pulumi.com` zone, with the four
+   name servers from `pulumi stack output domain_name_servers`.
+3. Once `dig ns events-mcp.pulumi.com` returns them, add the `https://events-mcp.pulumi.com` redirect URIs to the
+   Google OAuth client, then set `pulumi-events-infra:configureCert: true`. That issues the ACM certificate in
+   `us-east-1`, adds the CloudFront alias and A/AAAA records, and switches `PULUMI_EVENTS_BASE_URL` to the domain.
+   Turning it on before delegation makes certificate validation hang and the deploy fail.
+
+After step 3 the `cloudfront.net` URL still answers, but the server advertises the new base URL in its OAuth
+metadata, so OAuth clients (such as the claude.ai connector) should reconnect with
+`https://events-mcp.pulumi.com/mcp`. Static-token clients work on either URL.
+
 ## Open points
 
 - Delivery is a public preview, and the docs say the Python SDK sample was not run end to end. Expect API changes.
