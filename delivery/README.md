@@ -92,8 +92,9 @@ The logs endpoint is not in the OpenAPI spec (`https://api.pulumi.com/api/openap
 the console uses; it returns `{"lines": [{"step", "text"}]}`. A failed `deploy#app` member that never shows up in
 the app stack's history failed before `pulumi up` changed anything, usually on ESC or stack permissions.
 
-First deploy note: the app stack previously used `pulumi-docker-build`; its `image` resource is removed from state
-by the next `pulumi up`. Run `uv lock` in `deploy/` to drop that dependency from `uv.lock`.
+The app stack previously built its image with `pulumi-docker-build`; the first Delivery deploy (run 5) removed that
+`image` resource from state. `pulumi-docker-build` and `pulumi-docker` stay in `deploy/uv.lock` only as dependencies
+of `pulumi-awsx` (used for the VPC), so `uv lock` cannot drop them.
 
 ## Open points
 
