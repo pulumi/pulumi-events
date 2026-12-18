@@ -8,6 +8,7 @@ It declares one pipeline, no cloud resources of its own.
 |---|---|---|
 | `verify` | `Job`: `uv sync`, ruff check/format check, pytest | none |
 | `deploy` | `Stacks`: `pulumi up` on `pulumi-events-infra/dev`, `deploy/` directory | after `verify` succeeds |
+| `deploy` | `Job` `smoke`: `python3 delivery/smoke.py` against the stack's `public_url` | after `pulumi up` (reads its outputs) |
 
 Trigger: a push to `main` that changes `src/**`, `tests/**`, `Dockerfile`, `pyproject.toml`, `uv.lock`,
 `.python-version`, `README.md`, `deploy/**` or `delivery/**`. Override repo, branch, stack and paths with
@@ -40,6 +41,25 @@ No Docker daemon is needed on the runner. `deploy/__main__.py` builds the contai
    `pulumi config set imageRebuildSchedule "cron(0 4 ? * mon *)"` in the app stack. A pipeline rebuild
    overwrites `latest` only. Running tasks, restarts and scale-out keep the pinned digest until the next
    `pulumi up` picks up the new digest.
+
+## Smoke test
+
+`smoke.py` runs in the `deploy` stage after `pulumi up`; it gets `ENDPOINT` from the app stack's `public_url`
+output, so Delivery starts it only once the update is done. If a check fails, the job, the stage and the run fail.
+It checks, in order:
+
+1. `GET /health` returns `{"status": "ok"}`, retried for up to `SMOKE_WAIT` seconds (600) while the new ECS
+   task and any CloudFront change roll out. TLS is verified, so a broken custom-domain certificate fails here.
+2. `/.well-known/oauth-protected-resource/mcp` advertises `ENDPOINT/mcp`. A wrong `PULUMI_EVENTS_BASE_URL`
+   would send OAuth clients (the claude.ai connector) to the wrong host.
+3. An unauthenticated `POST /mcp` gets 401 with `resource_metadata` on `ENDPOINT`.
+4. With the static token, MCP `initialize` and `tools/list` return exactly the tools declared with `@mcp.tool`
+   in `src/pulumi_events/tools` at the deployed commit.
+
+The token is read with `pulumi env open pulumi/marketing/pulumi-events` using the job's pipeline identity, which
+already has Environment Open there (Bootstrap step 3), and is never printed. Run it locally with
+`ENDPOINT=https://events-mcp.pulumi.com python3 delivery/smoke.py` (uses your own `pulumi login`, or set
+`MCP_AUTH_TOKEN`). The script is stdlib only, so the job needs no `uv sync`.
 
 ## Bootstrap (one time)
 

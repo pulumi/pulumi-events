@@ -61,7 +61,7 @@ delivery.Job(
 # Stage 2: pulumi up on the app stack. The program builds the image with EC2 Image
 # Builder inside AWS, so the runner needs no Docker daemon.
 deploy = delivery.Stage("deploy", pipeline=pipeline, from_=[verify])
-delivery.Stacks(
+app = delivery.Stacks(
     "deploy",
     stage=deploy,
     stacks={
@@ -75,5 +75,26 @@ delivery.Stacks(
     },
 )
 
+# Smoke test in the same stage: reading `app.outputs` makes it wait for `pulumi up`, and a
+# failure fails the stage. It runs from the repo root (delivery/ has a Pulumi.yaml that the
+# job would otherwise try to install) and reads the static token from ESC with the job's
+# pipeline identity. smoke.py retries /health for up to SMOKE_WAIT seconds while CloudFront
+# and the new ECS task roll out.
+delivery.Job(
+    "smoke",
+    stage=deploy,
+    source=source,
+    directory=".",
+    command="python3 delivery/smoke.py",
+    environment={
+        "ENDPOINT": app.outputs.apply(lambda o: str(o["app"]["public_url"])),
+        "SMOKE_WAIT": "600",
+        "SMOKE_ESC_ENV": "pulumi/marketing/pulumi-events",
+    },
+    timeout="15m",
+)
+
 # To add a prod stack later: a third Stage with from_=[deploy] and
-# when=delivery.RuleArgs(kind="manual", description="..."), plus another Stacks.
+# when=delivery.RuleArgs(kind="manual", description="..."), plus another Stacks. An
+# http rule (kind="http", url=".../health", success_expression="status == `200`") on that
+# stage would also hold prod until dev answers.
