@@ -25,6 +25,10 @@ No Docker daemon is needed on the runner. `deploy/__main__.py` builds the contai
 3. The image is pushed to the ECR repo with tag `latest`. The ECS task definition pins the digest of that build
    (`repo@sha256:...`), never the mutable tag. Component and recipe versions are derived from a hash of the build
    definition, so editing the component gets a new immutable version automatically (`imageRecipeVersion` overrides).
+   The build instance is a Graviton `t4g.large`, because the ECS task runs on ARM64. The recipe pins its AMI to
+   the arm64 ECS-optimized Amazon Linux 2023 image (`/aws/service/ecs/optimized-ami/amazon-linux-2023/arm64/recommended/image_id`);
+   without it Image Builder picks an x86_64 AMI and the launch fails with an architecture mismatch. The AMI ID
+   is part of the version hash, so a new AMI release produces a new recipe version.
 4. An `aws.imagebuilder.Image` resource carries a `source-hash` tag with `replace_on_changes`. Any change to the
    source hash replaces it, starts a build, and `pulumi up` waits for the build before the ECS task definition
    is updated. An `IMAGE_SOURCE_HASH` env var in the task definition forces a new revision and rollout.
@@ -42,9 +46,14 @@ No Docker daemon is needed on the runner. `deploy/__main__.py` builds the contai
    `cd deploy && pulumi stack init <org>/dev` (if not done), with its ESC imports in `Pulumi.dev.yaml`.
 3. Make sure the ESC environment `marketing/aws-auth` yields AWS credentials for a role that can also manage
    Image Builder, S3, IAM, EC2 and ECR. Delivery runs stack updates as the pipeline's service principal
-   (generated, or set `service_principal` on `delivery.Pipeline`); it needs access to the ESC environments and stack.
-   I could not verify from the docs how the OIDC `sub` claim looks for Delivery runs. Check the Delivery
-   identity docs and update the trust policy of the role accordingly.
+   (generated, named `Delivery pulumi-events-delivery dev`, or set `service_principal` on `delivery.Pipeline`).
+   In Pulumi Cloud, Access Management, give that service principal:
+   - **Environment Open** on `marketing/aws-auth` and `marketing/pulumi-events` (both imported by
+     `deploy/Pulumi.dev.yaml`). Without it, `pulumi up` stops with "does not have permission to open it".
+   - **Stack write** on `pulumi-events-infra/dev`.
+
+   The AWS credentials come from ESC's own `aws-login` in `marketing/aws-auth`, so the role's trust policy does
+   not need to know about Delivery.
 4. Register the pipeline, then commit and push:
 
    ```bash
@@ -60,7 +69,25 @@ No Docker daemon is needed on the runner. `deploy/__main__.py` builds the contai
    ("this command requires logging in").
 
    Registering does not start a run; the push does. Follow it in Pulumi Cloud under Delivery, Pipelines.
+   The `register` update always ends as "failed" with "update has awaiting resources": the job and stack
+   members wait for a run that registration never starts. That is expected; the pipeline is still registered.
 5. Later edits to `delivery/` are picked up on push to the default branch.
+
+## Checking runs
+
+The CLI has no command to list runs. Use the REST API (note the `/api/preview/` prefix) with a Pulumi token:
+
+```bash
+B=https://api.pulumi.com/api/preview/stacks/pulumi/pulumi-events-delivery/dev/delivery
+curl -s -H "Authorization: token $PULUMI_ACCESS_TOKEN" "$B/runs"                  # runs and stage status
+curl -s -H "Authorization: token $PULUMI_ACCESS_TOKEN" "$B/runs/<n>"              # members with their ids
+curl -s -H "Authorization: token $PULUMI_ACCESS_TOKEN" "$B/runs/<n>/members/<member-id>/attempts/<k>/logs"
+curl -s -X POST -H "Authorization: token $PULUMI_ACCESS_TOKEN" "$B/runs/<n>/retry"
+```
+
+The logs endpoint is not in the OpenAPI spec (`https://api.pulumi.com/api/openapi/pulumi-spec.json`) but is what
+the console uses; it returns `{"lines": [{"step", "text"}]}`. A failed `deploy#app` member that never shows up in
+the app stack's history failed before `pulumi up` changed anything, usually on ESC or stack permissions.
 
 First deploy note: the app stack previously used `pulumi-docker-build`; its `image` resource is removed from state
 by the next `pulumi up`. Run `uv lock` in `deploy/` to drop that dependency from `uv.lock`.
@@ -68,7 +95,8 @@ by the next `pulumi up`. Run `uv lock` in `deploy/` to drop that dependency from
 ## Open points
 
 - Delivery is a public preview, and the docs say the Python SDK sample was not run end to end. Expect API changes.
-- The `verify` job runs in the default Delivery image; if `uv` or Python 3.12 is missing there, set `image=` on the `Job`.
+- The `verify` job runs in the default Delivery image (Pulumi CLI image with pyenv Python 3.12); `uv` is installed by
+  the pre-run command. If that image changes, set `image=` on the `Job`.
 - Image Builder with a non-AL/Ubuntu parent (`python:slim`, Debian) relies on `platform_override="Linux"`.
   If the first build rejects the parent image, switch `PARENT_IMAGE` to an Amazon Linux or Ubuntu based
   image and install Python 3.12 in the component.
