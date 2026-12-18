@@ -263,6 +263,9 @@ build_component = aws.imagebuilder.Component(
     data=source_bucket.id.apply(
         lambda bucket: COMPONENT_TEMPLATE.format(bucket=bucket, key=SOURCE_KEY)
     ),
+    # An explicit `name` makes the provider delete before replacing. The new version has its
+    # own ARN, so create it first; the old one is still referenced until the recipe moves.
+    opts=pulumi.ResourceOptions(delete_before_replace=False),
 )
 
 container_recipe = aws.imagebuilder.ContainerRecipe(
@@ -283,6 +286,9 @@ container_recipe = aws.imagebuilder.ContainerRecipe(
         repository_name=repo.name,
         service="ECR",
     ),
+    # Create the new version first: the image pipeline references the old recipe until it
+    # is updated, and AWS refuses to delete a recipe that is still in use.
+    opts=pulumi.ResourceOptions(delete_before_replace=False),
 )
 
 infrastructure = aws.imagebuilder.InfrastructureConfiguration(
